@@ -1,10 +1,12 @@
 import { site } from '../config';
 
 export type Os = 'linux' | 'windows' | 'macos';
+export type Arch = 'arm64' | 'x86_64';
 
 export interface Asset {
   os: Os;
   kind: string; // AppImage, deb, rpm, Arch, msi, exe, dmg
+  arch?: Arch; // parsed from the file name; undefined = unknown/universal
   name: string;
   url: string;
   size: number;
@@ -32,6 +34,16 @@ const RULES: { re: RegExp; os: Os; kind: string; primary?: boolean }[] = [
   { re: /\.msi$/i, os: 'windows', kind: 'msi' },
   { re: /\.dmg$/i, os: 'macos', kind: 'dmg', primary: true },
 ];
+
+// Architecture the big button offers when the browser can't tell us.
+// Apple Silicon is the common case for macOS; x86_64 elsewhere.
+export const DEFAULT_ARCH: Record<Os, Arch> = { linux: 'x86_64', windows: 'x86_64', macos: 'arm64' };
+
+function parseArch(name: string): Arch | undefined {
+  if (/(^|[-_.])(arm64|aarch64)([-_.]|$)/i.test(name)) return 'arm64';
+  if (/(^|[-_.])(x86_64|x64|amd64)([-_.]|$)/i.test(name)) return 'x86_64';
+  return undefined;
+}
 
 const CHECKSUMS = /^(SHA256SUMS(\.txt)?|checksums?\.txt|.*\.sha256)$/i;
 const MANIFEST = /^(SHA256SUMS(\.txt)?|checksums?\.txt)$/i;
@@ -106,11 +118,26 @@ async function load(): Promise<Release | null> {
       assets.push({
         os: rule.os,
         kind: rule.kind,
+        arch: parseArch(a.name),
         name: a.name,
         url: a.browser_download_url,
         size: a.size,
         primary: !!rule.primary,
       });
+    }
+    // If an OS has no preferred installer (e.g. no AppImage), promote its best
+    // remaining asset, following RULES order (deb → rpm → Arch, msi, …).
+    // Then keep a single primary per OS, preferring DEFAULT_ARCH; the browser
+    // swaps to another arch's build of the same kind (see archVariants).
+    const rank = (asset: Asset) => RULES.findIndex((rule) => rule.re.test(asset.name));
+    for (const os of new Set(assets.map((asset) => asset.os))) {
+      const own = assets.filter((asset) => asset.os === os);
+      if (!own.some((asset) => asset.primary)) own.sort((a, b) => rank(a) - rank(b))[0].primary = true;
+      const primaries = own.filter((asset) => asset.primary);
+      const keep = primaries.find((asset) => asset.arch === DEFAULT_ARCH[os])
+        ?? primaries.find((asset) => !asset.arch)
+        ?? primaries[0];
+      for (const asset of primaries) asset.primary = asset === keep;
     }
     const checksums = checksumFiles.find((file) => /^SHA256SUMS(\.txt)?$/i.test(file.name))
       ?? checksumFiles.find((file) => MANIFEST.test(file.name))
@@ -140,4 +167,13 @@ export function formatSize(bytes: number): string {
 
 export function primaryByOs(assets: Asset[]): Partial<Record<Os, Asset>> {
   return Object.fromEntries(assets.filter((asset) => asset.primary).map((asset) => [asset.os, asset]));
+}
+
+/** Builds of the same kind as an OS's primary, keyed by architecture (primary's arch included). */
+export function archVariants(assets: Asset[], primary: Asset): Partial<Record<Arch, Asset>> {
+  return Object.fromEntries(
+    assets
+      .filter((asset) => asset.os === primary.os && asset.kind === primary.kind && asset.arch)
+      .map((asset) => [asset.arch, asset]),
+  );
 }
