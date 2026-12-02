@@ -1,6 +1,6 @@
 ---
 import { site } from '../config';
-import { primaryByOs, type Asset, type Os, type Release } from '../lib/releases';
+import { archVariants, primaryByOs, type Asset, type Os, type Release } from '../lib/releases';
 import { verificationCommand } from '../lib/verification';
 
 interface Props {
@@ -34,7 +34,14 @@ const checksums = release?.checksums;
           <span class="block mb-2 text-sm font-semibold">Downloaded package</span>
           <select class="hud-frame w-full bg-bg p-2 font-mono text-sm text-fg">
             {availableGroups.map(({ os, assets }) => (
-              <optgroup label={site.platforms[os].label} data-os={os} data-default-package={primaries[os]?.name ?? assets[0].name}>
+              <optgroup
+                label={site.platforms[os].label}
+                data-os={os}
+                data-default-package={primaries[os]?.name ?? assets[0].name}
+                data-arch-packages={JSON.stringify(Object.fromEntries(
+                  Object.entries(primaries[os] ? archVariants(assets, primaries[os]) : {}).map(([arch, asset]) => [arch, asset.name]),
+                ))}
+              >
                 {assets.map((asset) => <option value={asset.name}>{asset.name}</option>)}
               </optgroup>
             ))}
@@ -97,9 +104,10 @@ const checksums = release?.checksums;
 </section>
 
 <script>
-  import { detectOs } from '../lib/detect-os';
+  import { detectArch, detectOs } from '../lib/detect-os';
 
   const os = detectOs();
+  const archReady = os ? detectArch() : Promise.resolve(null);
   for (const verifier of document.querySelectorAll<HTMLElement>('[data-download-verification]')) {
     const picker = verifier.querySelector<HTMLLabelElement>('[data-package-picker]')!;
     const select = picker.querySelector('select')!;
@@ -111,11 +119,21 @@ const checksums = release?.checksums;
         panel.open = selected;
       }
     };
-    const preferredPackage = select.querySelector<HTMLOptGroupElement>(`optgroup[data-os="${os}"]`)?.dataset.defaultPackage;
+    const group = select.querySelector<HTMLOptGroupElement>(`optgroup[data-os="${os}"]`);
+    const preferredPackage = group?.dataset.defaultPackage;
     if (preferredPackage) select.value = preferredPackage;
     select.addEventListener('change', showPackage);
     picker.hidden = false;
     showPackage();
+    // Swap to the visitor's CPU build once known, unless they already picked one.
+    const initial = select.value;
+    archReady.then((arch) => {
+      const byArch = JSON.parse(group?.dataset.archPackages || '{}');
+      if (arch && byArch[arch] && select.value === initial) {
+        select.value = byArch[arch];
+        showPackage();
+      }
+    });
 
     const fileInputs = verifier.querySelectorAll<HTMLInputElement>('input[type="file"]');
     for (const panel of panels) {

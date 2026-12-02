@@ -18,7 +18,7 @@ export const site = {
   platforms: {
     linux: { label: 'Linux', status: 'launch' },
     windows: { label: 'Windows', status: 'launch' },
-    macos: { label: 'macOS', status: 'later' },
+    macos: { label: 'macOS', status: 'launch' },
   },
 } as const;
 

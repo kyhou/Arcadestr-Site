@@ -1,17 +1,25 @@
 ---
 // Renders a generic link to /download/ (works without JS), then upgrades itself
-// client-side to the visitor's OS installer when a release asset exists.
-import { getLatestRelease, primaryByOs } from '../lib/releases';
+// client-side to the visitor's OS (and, where builds differ, CPU) installer.
+import { getLatestRelease, primaryByOs, archVariants } from '../lib/releases';
 import { site } from '../config';
 
 interface Props { size?: 'lg' | 'md' }
 const { size = 'lg' } = Astro.props;
 const release = await getLatestRelease();
+const allAssets = release?.assets ?? [];
 const availablePlatforms = Object.entries(site.platforms)
-  .filter(([os]) => release?.assets.some((asset) => asset.os === os))
+  .filter(([os]) => allAssets.some((asset) => asset.os === os))
   .map(([, platform]) => platform.label);
+const toLink = (asset: { url: string; kind: string; arch?: string }) => ({ url: asset.url, kind: asset.kind, arch: asset.arch ?? null });
 const primaries = Object.fromEntries(
-  Object.entries(primaryByOs(release?.assets ?? [])).map(([os, asset]) => [os, { url: asset.url, kind: asset.kind }]),
+  Object.entries(primaryByOs(allAssets)).map(([os, asset]) => [
+    os,
+    {
+      ...toLink(asset),
+      variants: Object.fromEntries(Object.entries(archVariants(allAssets, asset)).map(([arch, a]) => [arch, toLink(a)])),
+    },
+  ]),
 );
 const payload = JSON.stringify({
   version: release?.version ?? null,
@@ -29,22 +37,42 @@ const payload = JSON.stringify({
 </div>
 
 <script>
-  import { detectOs } from '../lib/detect-os';
+  import { detectOs, detectArch } from '../lib/detect-os';
 
-  for (const el of document.querySelectorAll<HTMLElement>('.download-cta')) {
-    const data = JSON.parse(el.dataset.release!);
+  type Link = { url: string; kind: string; arch: string | null };
+  const ARCH_NAMES: Record<string, Record<string, string>> = {
+    macos: { arm64: 'Apple Silicon', x86_64: 'Intel Mac' },
+  };
+  const archName = (os: string, arch: string) => ARCH_NAMES[os]?.[arch] ?? arch;
+
+  async function upgrade() {
     const os = detectOs();
-    const btn = el.querySelector<HTMLAnchorElement>('[data-btn]')!;
-    const label = el.querySelector<HTMLElement>('[data-label]')!;
-    const note = el.querySelector<HTMLElement>('[data-note]')!;
-    if (!os || !data.version) continue;
-    const asset = data.assets[os];
-    if (asset) {
+    const arch = os ? await detectArch() : null;
+
+    for (const el of document.querySelectorAll<HTMLElement>('.download-cta')) {
+      const data = JSON.parse(el.dataset.release!);
+      const btn = el.querySelector<HTMLAnchorElement>('[data-btn]')!;
+      const label = el.querySelector<HTMLElement>('[data-label]')!;
+      const note = el.querySelector<HTMLElement>('[data-note]')!;
+      if (!os || !data.version) continue;
+      const primary: (Link & { variants: Record<string, Link> }) | undefined = data.assets[os];
+      if (!primary) {
+        note.innerHTML = `Not yet available for ${data.labels[os]} · <a class="underline hover:text-fg" href="/download/">see platforms</a>`;
+        continue;
+      }
+
+      const asset: Link = (arch && primary.variants[arch]) || primary;
       btn.href = asset.url;
       label.textContent = `Download for ${data.labels[os]}`;
-      note.innerHTML = `v${data.version} · ${asset.kind} · <a class="underline hover:text-fg" href="/download/">other platforms</a>`;
-    } else {
-      note.innerHTML = `Not yet available for ${data.labels[os]} · <a class="underline hover:text-fg" href="/download/">see platforms</a>`;
+
+      const parts = [`v${data.version}`, asset.kind];
+      const others = Object.values(primary.variants).filter((v) => v.arch !== asset.arch);
+      if (asset.arch && others.length) parts.push(archName(os, asset.arch));
+      const links = others.map((v) =>
+        `<a class="underline hover:text-fg" href="${v.url}">${archName(os, v.arch!)}?</a>`);
+      links.push('<a class="underline hover:text-fg" href="/download/">other platforms</a>');
+      note.innerHTML = [...parts, ...links].join(' · ');
     }
   }
+  upgrade();
 </script>
